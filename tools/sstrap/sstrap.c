@@ -280,15 +280,15 @@ static i64 fake_proc_stat(void){
   struct { i64 s,ns; } rt,bt; if(S2(113,0,&rt)<0||S2(113,7,&bt)<0)return -13;
   u64 mask[16]; for(int i=0;i<16;i++)mask[i]=0; i64 m=S3(123/*sched_getaffinity*/,0,sizeof mask,mask); int ncpu=0;
   if(m>0) for(int i=0;i<16;i++){ u64 v=mask[i]; while(v){ncpu+=v&1;v>>=1;} } if(ncpu<1)ncpu=1; if(ncpu>64)ncpu=64;
-  static char buf[4096]; char*w=buf;
+  char*buf=pool_get(); if(!buf)return -12; char*w=buf;
   w=put_s(w,"cpu  0 0 0 0 0 0 0 0 0 0\n");
   for(int i=0;i<ncpu;i++){ w=put_s(w,"cpu"); w=put_u(w,(u64)i); w=put_s(w," 0 0 0 0 0 0 0 0 0 0\n"); }
   w=put_s(w,"intr 0\nctxt 0\nbtime "); w=put_u(w,(u64)(rt.s-bt.s)); w=put_s(w,"\nprocesses 0\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n");
   char fp[64]="/tmp/.sstrap-stat-"; u64 x; S3(278,&x,8,0);
   char*e=fp+slen(fp); for(int i=0;i<12;i++){*e++="0123456789abcdef"[x&15];x>>=4;} *e=0;
-  i64 fd=SL(NR_openat,AT_FDCWD,(i64)fp,02|0100|0200|02000000,0600,0); if(fd<0)return -13;
+  i64 fd=SL(NR_openat,AT_FDCWD,(i64)fp,02|0100|0200|02000000,0600,0); if(fd<0){ pool_put(buf); return -13; }
   SL(NR_unlinkat,AT_FDCWD,(i64)fp,0,0,0);
-  S3(NR_write,fd,buf,(u64)(w-buf)); S3(62/*lseek*/,fd,0,0);
+  S3(NR_write,fd,buf,(u64)(w-buf)); S3(62/*lseek*/,fd,0,0); pool_put(buf);
   return fd;
 }
 
@@ -340,6 +340,7 @@ static i64 emu_sockaddr2(i64 nr,i64 fd,const u8*sa,i64 len,const char*path,char*
     i64 k=(i64)n; while(k>0&&p[k]!='/')k--; if(k<=0||n-(u64)k>90)return -ENAMETOOLONG;
     char*d=b+4096; memmove(d,p,(u64)k); d[k]=0;
     i64 dfd=S4(NR_openat,AT_FDCWD,d,010000000|0200000|02000000,0); if(dfd<0)return dfd; /* O_PATH|O_DIRECTORY|O_CLOEXEC */
+    { u64 dg=1; for(u64 v=(u64)dfd;v>=10;v/=10)dg++; if(14+dg+(n-(u64)k)>107){ S1(NR_close,dfd); return -ENAMETOOLONG; } }
     u8 ns[110]; memset(ns,0,sizeof ns); ns[0]=1; char*w=(char*)ns+2; w=put_s(w,"/proc/self/fd/"); w=put_u(w,(u64)dfd);
     w=put_s(w,p+k); *w=0; i64 r=S3(nr,fd,ns,2+(i64)(w-(char*)(ns+2))+1); S1(NR_close,dfd); return r; }
   u8 ns[110]; memset(ns,0,sizeof ns); ns[0]=1; memcpy(ns+2,p,n+1);
@@ -479,6 +480,7 @@ static void __attribute__((noreturn,noinline)) vfork_child_return(struct uctx*uc
      never read past the end of the stack it was delivered on */
   { u64 lo=uc->ss_sp, hi=uc->ss_sp+uc->ss_size;
     if(uc->ss_size && (u64)fr>=lo && (u64)fr<hi && (u64)fr+len>hi) len=(hi-(u64)fr)&~15ul; }
+  if(len<128+sizeof(struct uctx)){ S1(NR_exit_group,127); for(;;); }  /* kernel always fits the whole ucontext; never copy a partial one */
   char*nf=st+XPS-len; nf=(char*)((u64)nf&~15ul); memcpy(nf,fr,len);
   struct uctx*nu=(struct uctx*)(nf+128);
   nu->regs[0]=0; if(newsp) nu->sp=newsp;

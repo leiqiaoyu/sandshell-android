@@ -577,8 +577,8 @@ static void handler(int sig,struct sinfo*si,struct uctx*uc){
   case NR_faccessat: ret=x_faccessat(a0,(const char*)a1,a2,a3); break;
   case NR_openat:
     if(!(a2&(0x3|0x40|0x200|0x200000|0x400000))&&(ret=fake_auxv((const char*)a1))>0) break;
-    if(!(a2&(0x3|0x40|0x200|0x200000|0x400000))) ret=x_openat(a0,(const char*)a1,a2,a3);
-    if(ret==-13&&!(a2&0x3)&&seq((const char*)a1,"/proc/stat")){ i64 f=fake_proc_stat(); if(f>=0)ret=f; }
+    if(!(a2&(0x3|0x40|0x200|0x200000|0x400000))){ ret=x_openat(a0,(const char*)a1,a2,a3);
+      if(ret==-13&&seq((const char*)a1,"/proc/stat")){ i64 f=fake_proc_stat(); if(f>=0)ret=f; } }
     else if(is_shm((const char*)a1)){ p=v2p((const char*)a1,b1,4096,&e); ret=e?e:S4(NR_openat,a0,p,a2,a3); }
     else ret=SL(NR_openat,a0,a1,a2,a3,0);   /* writes/creates: supervisor policy */
     if(ret==-40&&(a2&0x8000)){ /* O_NOFOLLOW on an emulated hard link: open the file itself */
@@ -611,7 +611,20 @@ static void handler(int sig,struct sinfo*si,struct uctx*uc){
   /* ---- keep SIGSYS deliverable ---- */
   case NR_rt_sigaction: ret=emu_rt_sigaction(a0,(const struct ksigaction*)a1,(struct ksigaction*)a2,a3); break;
   case NR_rt_sigprocmask: ret=emu_rt_sigprocmask(a0,(const u64*)a1,(u64*)a2,a3,(u64*)&uc->uc_sigmask); break;
-  default: ret=-ENOSYS; break;
+  /* never trapped by our filter: these come from the program's own filter (glibc-g's libsandshell_sysfix traps
+     them to work around supervisor ENOSYS). Run them for real from our region, which no filter rewrites. */
+  case 261/*prlimit64*/: case 278/*getrandom*/: ret=sc6(nr,a0,a1,a2,a3,a4,0); break;
+  default:
+    /* not ours: the trap came from the program's own seccomp filter (e.g. glibc-g's libsandshell_sysfix
+       traps getrandom/prlimit64). Hand it to the SIGSYS handler the program installed, as the kernel would. */
+    if(G_debug){wr("[sstrap] foreign trap nr=");wrn(nr);wr(" prog_h=");wrn((i64)G_prog_sigsys[0]);wr(" fl=");wrn((i64)G_prog_sigsys[1]);wr("\n");}
+    if(G_prog_sigsys[0]>1&&(G_prog_sigsys[1]&SA_SIGINFO)){
+      pool_put(b1);
+      ((void(*)(int,struct sinfo*,struct uctx*))G_prog_sigsys[0])(SIGSYS,si,uc);
+      uc->uc_sigmask&=~SIGSYS_BIT;
+      return;
+    }
+    ret=-ENOSYS; break;
   }
   pool_put(b1);
   dbg(nr,ret);

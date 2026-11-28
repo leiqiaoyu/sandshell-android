@@ -176,6 +176,7 @@ static i64 pathcall_(i64 nr,i64 dfd,const char*path,i64 c,i64 d,i64 e,int fixst,
     if(r!=-ENOENT&&r!=-EACCES&&r!=-EPERM&&r!=-ENOTDIR)return r; if(!G_slow)return r; }
   u64 n=slen(path); if(n>=4096)return -ENAMETOOLONG; memcpy(b,path,n+1); /* private copy: supervisor rewrites in place */
   r=SL(nr,dfd,(i64)b,c,d,e);
+  if(r>=0&&fixst)fixids(st);   /* slow (supervisor) path: same uid view as the fast path */
   return r;
 }
 
@@ -444,6 +445,10 @@ static void __attribute__((noreturn,noinline)) vfork_child_return(struct uctx*uc
   if(!st){ S1(NR_exit_group,127); for(;;); }
   /* copy the whole signal frame (siginfo + ucontext incl. fp/sve records) to the private stack */
   char*fr=(char*)uc-128; u64 len=128+sizeof(struct uctx)+4096+512; len=(len+15)&~15ul;
+  /* the frame may sit at the very top of a small app-installed altstack (Rust: 12 KiB + guard page):
+     never read past the end of the stack it was delivered on */
+  { u64 lo=uc->ss_sp, hi=uc->ss_sp+uc->ss_size;
+    if(uc->ss_size && (u64)fr>=lo && (u64)fr<hi && (u64)fr+len>hi) len=(hi-(u64)fr)&~15ul; }
   char*nf=st+XPS-len; nf=(char*)((u64)nf&~15ul); memcpy(nf,fr,len);
   struct uctx*nu=(struct uctx*)(nf+128);
   nu->regs[0]=0; if(newsp) nu->sp=newsp;
@@ -749,7 +754,10 @@ void __attribute__((noreturn)) cmain(u64*sp){
   if(!have){ static char root[2]="/"; i64 fd=SL(NR_openat,AT_FDCWD,(i64)root,040000|02000000,0,0);
     if(fd>=0){ char pp[64]="/proc/self/fd/"; char d[8]; int i=7; d[i]=0; u64 u=fd; do{d[--i]='0'+u%10;u/=10;}while(u); scpy(pp+14,d+i);
       i64 n=S4(NR_readlinkat,AT_FDCWD,pp,G_prefix,sizeof G_prefix-1); if(n>0)G_prefix[n]=0; S1(NR_close,fd); } }
-  { struct kstat st; if(S4(NR_newfstatat,AT_FDCWD,"/proc/self",&st,0)==0){G_appuid=st.uid;G_appgid=st.gid;} }
+  /* the app uid: our raw getuid (region 0x60 is not faked); /proc/self owner as fallback
+     (in a user namespace /proc/self can read as 0) */
+  { i64 u=S0(NR_getuid), g=S0(NR_getgid); if(u>0){G_appuid=(u32)u;G_appgid=(u32)g;}
+    else { struct kstat st; if(S4(NR_newfstatat,AT_FDCWD,"/proc/self",&st,0)==0){G_appuid=st.uid;G_appgid=st.gid;} } }
   G_plen=slen(G_prefix); if(G_plen==1&&G_prefix[0]=='/'){G_plen=0;G_prefix[0]=0;}
   while(G_plen>1&&G_prefix[G_plen-1]=='/')G_prefix[--G_plen]=0;
 

@@ -307,7 +307,7 @@ static i64 emu_readlinkat(i64 dfd,const char*path,char*buf,i64 sz){
   if(sz<=0)return -EINVAL;
   if(dfd==AT_FDCWD&&path&&is_proc_self(path,"exe")){i64 n=slen(G_exe);if(n>sz)n=sz;memcpy(buf,G_exe,n);return n;}
   if(dfd==AT_FDCWD&&path&&is_proc_self(path,"cwd")){
-    char t[4096]; i64 n=S2(NR_getcwd,t,sizeof t); if(n<0)return n; n=p2v(t,n-1); if(n>sz)n=sz; memcpy(buf,t,n); return n; }
+    char*t=pool_get(); if(!t)return -12; i64 n=S2(NR_getcwd,t,4096); if(n>=0){ n=p2v(t,n-1); if(n>sz)n=sz; memcpy(buf,t,n); } pool_put(t); return n; }
   if(dfd==AT_FDCWD&&path&&is_proc_self(path,"root")){buf[0]='/';return 1;}
   i64 n=pathcall(NR_readlinkat,dfd,path,(i64)buf,sz,0,0,0); if(n<=0)return n;
   if(l2s_name(buf,n))return -EINVAL;   /* an emulated hard link is not a symlink */
@@ -315,26 +315,30 @@ static i64 emu_readlinkat(i64 dfd,const char*path,char*buf,i64 sz){
 }
 
 static i64 emu_getcwd(char*buf,u64 sz){
-  char t[4096]; i64 n=S2(NR_getcwd,t,sizeof t); if(n<0)return n;
-  i64 m=p2v(t,n-1); if((u64)m+1>sz)return -ERANGE; memcpy(buf,t,m); buf[m]=0; return m+1;
+  char*t=pool_get(); if(!t)return -12; i64 n=S2(NR_getcwd,t,4096); if(n<0){pool_put(t);return n;}
+  i64 m=p2v(t,n-1); if((u64)m+1>sz){pool_put(t);return -ERANGE;} memcpy(buf,t,m); buf[m]=0; pool_put(t); return m+1;
 }
 
 /* cwd-relative path (in a PB buffer) -> virtual absolute, in place */
 static i64 rel2abs(char*p){
-  u64 l=slen(p); char t[4096]; i64 n=emu_getcwd(t,sizeof t); if(n<0)return n; n--;
-  if((u64)n+1+l+1>PB)return -ENAMETOOLONG;
-  memmove(p+n+1,p,l+1); memcpy(p,t,n); if(n==1&&t[0]=='/'){ memmove(p+1,p+2,l+1); } else p[n]='/'; return 0;
+  u64 l=slen(p); char*t=pool_get(); if(!t)return -12; i64 n=emu_getcwd(t,4096); if(n<0){pool_put(t);return n;} n--;
+  if((u64)n+1+l+1>PB){pool_put(t);return -ENAMETOOLONG;}
+  memmove(p+n+1,p,l+1); memcpy(p,t,n); if(n==1&&t[0]=='/'){ memmove(p+1,p+2,l+1); } else p[n]='/'; pool_put(t); return 0;
 }
 
+static i64 emu_sockaddr2(i64 nr,i64 fd,const u8*sa,i64 len,const char*path,char*b);
 static i64 emu_sockaddr(i64 nr,i64 fd,const u8*sa,i64 len){
   if(!sa||len<3||sa[0]!=1||sa[1]!=0||sa[2]!='/'||!G_plen) return S3(nr,fd,sa,len);
   char path[110]; i64 pl=len-2; if(pl>108)pl=108; memcpy(path,sa+2,pl); path[pl]=0;
-  char b[4096]; i64 e; const char*p=v2p(path,b,sizeof b,&e); if(e)return e;
+  char*b=pool_get(); if(!b)return -12; i64 r=emu_sockaddr2(nr,fd,sa,len,path,b); pool_put(b); return r;
+}
+static i64 emu_sockaddr2(i64 nr,i64 fd,const u8*sa,i64 len,const char*path,char*b){
+  i64 e; const char*p=v2p(path,b,4096,&e); if(e)return e;
   if(p==path)return S3(nr,fd,sa,len);
   u64 n=slen(p);
   if(n>107){ /* the physical rootfs prefix pushed it past sun_path: go through /proc/self/fd/<dir>/<name> */
     i64 k=(i64)n; while(k>0&&p[k]!='/')k--; if(k<=0||n-(u64)k>90)return -ENAMETOOLONG;
-    char d[4096]; memcpy(d,p,(u64)k); d[k]=0;
+    char*d=b+4096; memmove(d,p,(u64)k); d[k]=0;
     i64 dfd=S4(NR_openat,AT_FDCWD,d,010000000|0200000|02000000,0); if(dfd<0)return dfd; /* O_PATH|O_DIRECTORY|O_CLOEXEC */
     u8 ns[110]; memset(ns,0,sizeof ns); ns[0]=1; char*w=(char*)ns+2; w=put_s(w,"/proc/self/fd/"); w=put_u(w,(u64)dfd);
     w=put_s(w,p+k); *w=0; i64 r=S3(nr,fd,ns,2+(i64)(w-(char*)(ns+2))+1); S1(NR_close,dfd); return r; }

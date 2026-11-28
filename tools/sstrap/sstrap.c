@@ -331,7 +331,13 @@ static i64 emu_sockaddr(i64 nr,i64 fd,const u8*sa,i64 len){
   char path[110]; i64 pl=len-2; if(pl>108)pl=108; memcpy(path,sa+2,pl); path[pl]=0;
   char b[4096]; i64 e; const char*p=v2p(path,b,sizeof b,&e); if(e)return e;
   if(p==path)return S3(nr,fd,sa,len);
-  u64 n=slen(p); if(n>107)return -ENAMETOOLONG;
+  u64 n=slen(p);
+  if(n>107){ /* the physical rootfs prefix pushed it past sun_path: go through /proc/self/fd/<dir>/<name> */
+    i64 k=(i64)n; while(k>0&&p[k]!='/')k--; if(k<=0||n-(u64)k>90)return -ENAMETOOLONG;
+    char d[4096]; memcpy(d,p,(u64)k); d[k]=0;
+    i64 dfd=S4(NR_openat,AT_FDCWD,d,010000000|0200000|02000000,0); if(dfd<0)return dfd; /* O_PATH|O_DIRECTORY|O_CLOEXEC */
+    u8 ns[110]; memset(ns,0,sizeof ns); ns[0]=1; char*w=(char*)ns+2; w=put_s(w,"/proc/self/fd/"); w=put_u(w,(u64)dfd);
+    w=put_s(w,p+k); *w=0; i64 r=S3(nr,fd,ns,2+(i64)(w-(char*)(ns+2))+1); S1(NR_close,dfd); return r; }
   u8 ns[110]; memset(ns,0,sizeof ns); ns[0]=1; memcpy(ns+2,p,n+1);
   return S3(nr,fd,ns,2+n+1);
 }

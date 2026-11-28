@@ -272,6 +272,26 @@ static i64 fake_auxv(const char*p){
   return fd;
 }
 
+/* Android denies apps /proc/stat (SELinux proc_stat). ps/procps and Rust's procfs (Codex daemon start time)
+   need its btime line: serve a minimal synthetic one (btime from REALTIME-BOOTTIME, per-cpu lines zeroed). */
+static char*put_u(char*w,u64 u){ char b[24];int i=23;b[i]=0;do{b[--i]='0'+u%10;u/=10;}while(u); while(b[i])*w++=b[i++]; return w; }
+static char*put_s(char*w,const char*t){ while(*t)*w++=*t++; return w; }
+static i64 fake_proc_stat(void){
+  struct { i64 s,ns; } rt,bt; if(S2(113,0,&rt)<0||S2(113,7,&bt)<0)return -13;
+  u64 mask[16]; for(int i=0;i<16;i++)mask[i]=0; i64 m=S3(123/*sched_getaffinity*/,0,sizeof mask,mask); int ncpu=0;
+  if(m>0) for(int i=0;i<16;i++){ u64 v=mask[i]; while(v){ncpu+=v&1;v>>=1;} } if(ncpu<1)ncpu=1; if(ncpu>64)ncpu=64;
+  static char buf[4096]; char*w=buf;
+  w=put_s(w,"cpu  0 0 0 0 0 0 0 0 0 0\n");
+  for(int i=0;i<ncpu;i++){ w=put_s(w,"cpu"); w=put_u(w,(u64)i); w=put_s(w," 0 0 0 0 0 0 0 0 0 0\n"); }
+  w=put_s(w,"intr 0\nctxt 0\nbtime "); w=put_u(w,(u64)(rt.s-bt.s)); w=put_s(w,"\nprocesses 0\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n");
+  char fp[64]="/tmp/.sstrap-stat-"; u64 x; S3(278,&x,8,0);
+  char*e=fp+slen(fp); for(int i=0;i<12;i++){*e++="0123456789abcdef"[x&15];x>>=4;} *e=0;
+  i64 fd=SL(NR_openat,AT_FDCWD,(i64)fp,02|0100|0200|02000000,0600,0); if(fd<0)return -13;
+  SL(NR_unlinkat,AT_FDCWD,(i64)fp,0,0,0);
+  S3(NR_write,fd,buf,(u64)(w-buf)); S3(62/*lseek*/,fd,0,0);
+  return fd;
+}
+
 static int is_proc_self(const char*p,const char*leaf){
   /* /proc/self/<leaf> or /proc/<ourpid>/<leaf> or /proc/thread-self/<leaf> */
   if(!spre(p,"/proc/"))return 0; p+=6;
@@ -545,6 +565,7 @@ static void handler(int sig,struct sinfo*si,struct uctx*uc){
   case NR_openat:
     if(!(a2&(0x3|0x40|0x200|0x200000|0x400000))&&(ret=fake_auxv((const char*)a1))>0) break;
     if(!(a2&(0x3|0x40|0x200|0x200000|0x400000))) ret=x_openat(a0,(const char*)a1,a2,a3);
+    if(ret==-13&&!(a2&0x3)&&seq((const char*)a1,"/proc/stat")){ i64 f=fake_proc_stat(); if(f>=0)ret=f; }
     else if(is_shm((const char*)a1)){ p=v2p((const char*)a1,b1,4096,&e); ret=e?e:S4(NR_openat,a0,p,a2,a3); }
     else ret=SL(NR_openat,a0,a1,a2,a3,0);   /* writes/creates: supervisor policy */
     if(ret==-40&&(a2&0x8000)){ /* O_NOFOLLOW on an emulated hard link: open the file itself */

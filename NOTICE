@@ -12,6 +12,8 @@ are derived from Termux v0.118.3, including the `termux-shared`,
 `terminal-emulator` and `terminal-view` components.
 License: GPL-3.0-only (see LICENSE in this repository).
 Upstream: https://github.com/termux/termux-app
+Sandshell's modified terminal view (classes14.dex) is published as smali
+source in `tui/` (see tui/README.md).
 
 Android Open Source Project / Jetpack
 -------------------------------------

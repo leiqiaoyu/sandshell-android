@@ -1,0 +1,140 @@
+diff -ruN --label a/p14 --label b/p15 a/p14 b/p15
+--- a/p14
++++ b/p15
+@@ -64,6 +64,14 @@
+ 
+     iput p2, p0, Lcom/termux/view/TerminalView$1$1;->mLastY:I
+ 
++    # Sandshell: track the fling relative to its own last position (output shifting mTopRow must not teleport the view)
++    iget-boolean p2, p0, Lcom/termux/view/TerminalView$1$1;->val$mouseTrackingAtStartOfFling:Z
++    if-nez p2, :ss_init_done
++    iget-object p2, p1, Lcom/termux/view/TerminalView$1;->this$0:Lcom/termux/view/TerminalView;
++    iget p2, p2, Lcom/termux/view/TerminalView;->mTopRow:I
++    iput p2, p0, Lcom/termux/view/TerminalView$1$1;->mLastY:I
++    :ss_init_done
++
+     return-void
+ .end method
+ 
+@@ -141,10 +149,6 @@
+ 
+     .line 216
+     .local v1, "newY":I
+-    iget-boolean v2, p0, Lcom/termux/view/TerminalView$1$1;->val$mouseTrackingAtStartOfFling:Z
+-
+-    if-eqz v2, :cond_40
+-
+     iget v2, p0, Lcom/termux/view/TerminalView$1$1;->mLastY:I
+ 
+     goto :goto_46
+diff -ruN --label a/p14 --label b/p15 a/p14 b/p15
+--- a/p14
++++ b/p15
+@@ -70,6 +70,9 @@
+ 
+ .field mTopRow:I
+ 
++# Sandshell: user scrolled away from the bottom -> output no longer snaps the view down
++.field public mSsDetached:Z
++
+ 
+ # direct methods
+ .method static constructor <clinit>()V
+@@ -885,6 +888,14 @@
+     .line 573
+     .end local v4    # "i":I
+     :cond_5d
++    # Sandshell: scrolled away from the bottom by the user -> stop following output; back at 0 -> follow again
++    iget v0, p0, Lcom/termux/view/TerminalView;->mTopRow:I
++    if-gez v0, :ss_ds_att
++    iput-boolean v1, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++    return-void
++    :ss_ds_att
++    const/4 v0, 0x0
++    iput-boolean v0, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
+     return-void
+ .end method
+ 
+@@ -1318,6 +1329,10 @@
+         }
+     .end annotation
+ 
++    # Sandshell: typing re-attaches the view to the bottom
++    const/4 v0, 0x0
++    iput-boolean v0, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++
+     .line 893
+     iget-object v0, p0, Lcom/termux/view/TerminalView;->mEmulator:Lcom/termux/terminal/TerminalEmulator;
+ 
+@@ -1535,6 +1550,10 @@
+         }
+     .end annotation
+ 
++    # Sandshell: typing re-attaches the view to the bottom
++    const/4 v0, 0x0
++    iput-boolean v0, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++
+     .line 829
+     sget-boolean v0, Lcom/termux/view/TerminalView;->TERMINAL_VIEW_KEY_LOGGING_ENABLED:Z
+ 
+@@ -2286,6 +2305,14 @@
+         }
+     .end annotation
+ 
++    # Sandshell: END while scrolled back -> jump to the bottom and follow again (consumed); other keys re-attach
++    invoke-virtual/range {p0 .. p1}, Lcom/termux/view/TerminalView;->ssKeyDown(I)Z
++    move-result v0
++    if-eqz v0, :ss_kd_other
++    const/4 v0, 0x1
++    return v0
++    :ss_kd_other
++
+     .line 754
+     move-object/from16 v0, p0
+ 
+@@ -3152,6 +3179,22 @@
+     :cond_33
+     :goto_33
+     if-nez v1, :cond_42
++    iget-boolean v2, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++    if-eqz v2, :ss_su_follow
++    iget-object v2, p0, Lcom/termux/view/TerminalView;->mEmulator:Lcom/termux/terminal/TerminalEmulator;
++    invoke-virtual {v2}, Lcom/termux/terminal/TerminalEmulator;->getScrollCounter()I
++    move-result v2
++    iget v3, p0, Lcom/termux/view/TerminalView;->mTopRow:I
++    sub-int/2addr v3, v2
++    neg-int v4, v0
++    invoke-static {v3, v4}, Ljava/lang/Math;->max(II)I
++    move-result v3
++    iput v3, p0, Lcom/termux/view/TerminalView;->mTopRow:I
++    if-ltz v3, :cond_42
++    const/4 v3, 0x0
++    iput-boolean v3, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++    goto :cond_42
++    :ss_su_follow
+ 
+     iget v2, p0, Lcom/termux/view/TerminalView;->mTopRow:I
+ 
+@@ -4509,3 +4552,22 @@
+     :goto_6c
+     return-void
+ .end method
++
++.method public ssKeyDown(I)Z
++    .registers 4
++    const/4 v1, 0x0
++    const/16 v0, 0x7b
++    if-ne p1, v0, :ss_other
++    iget v0, p0, Lcom/termux/view/TerminalView;->mTopRow:I
++    if-eqz v0, :ss_other
++    iput v1, p0, Lcom/termux/view/TerminalView;->mTopRow:I
++    iput-boolean v1, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++    iget-object v0, p0, Lcom/termux/view/TerminalView;->mScroller:Landroid/widget/Scroller;
++    const/4 v1, 0x1
++    invoke-virtual {v0, v1}, Landroid/widget/Scroller;->forceFinished(Z)V
++    invoke-virtual {p0}, Lcom/termux/view/TerminalView;->invalidate()V
++    return v1
++    :ss_other
++    iput-boolean v1, p0, Lcom/termux/view/TerminalView;->mSsDetached:Z
++    return v1
++.end method
